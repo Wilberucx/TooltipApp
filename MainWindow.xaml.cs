@@ -94,8 +94,35 @@ public partial class MainWindow : Window
         _logger.LogDebug("Before positioning: ActualWidth={Width}, ActualHeight={Height}, DesiredSize={Desired}", 
             this.ActualWidth, this.ActualHeight, this.DesiredSize);
 
-        // Position window
-        PositionWindow(command.Position);
+        // Log screen diagnostics
+        _logger.LogDebug("SystemParameters: VirtualScreen={L},{T} {W}x{H}, Primary={W}x{H}", 
+            SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight,
+            SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+
+        // Calculate DPI scale by comparing physical (WinForms) and logical (WPF) screen sizes
+        // This is more robust than PresentationSource which might report 1.0 in some contexts
+        double dpiScale = 1.0;
+        try 
+        {
+            var primaryScreen = System.Windows.Forms.Screen.PrimaryScreen;
+            if (primaryScreen != null && SystemParameters.PrimaryScreenWidth > 0)
+            {
+                dpiScale = primaryScreen.Bounds.Width / SystemParameters.PrimaryScreenWidth;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to calculate DPI scale, defaulting to 1.0");
+        }
+
+        _logger.LogDebug("Calculated DPI Scale: {Scale} (Physical={P}, Logical={L})", 
+            dpiScale, 
+            System.Windows.Forms.Screen.PrimaryScreen?.Bounds.Width,
+            SystemParameters.PrimaryScreenWidth);
+
+        // Position window with DPI scale
+        PositionWindow(command.Position, dpiScale);
 
         // Force window to be topmost
         // This ensures the window appears on top of other windows
@@ -314,12 +341,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PositionWindow(PositionConfig? config)
+    private void PositionWindow(PositionConfig? config, double dpiScale)
     {
         var (left, top) = _positionCalculator.CalculatePosition(
             config,
             this.ActualWidth,
-            this.ActualHeight);
+            this.ActualHeight,
+            dpiScale);
 
         this.Left = left;
         this.Top = top;

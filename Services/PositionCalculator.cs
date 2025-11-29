@@ -23,7 +23,8 @@ public class PositionCalculator
     public (double Left, double Top) CalculatePosition(
         PositionConfig? config,
         double windowWidth,
-        double windowHeight)
+        double windowHeight,
+        double dpiScale = 1.0)
     {
         config ??= new PositionConfig();
 
@@ -38,13 +39,24 @@ public class PositionCalculator
         var screen = GetTargetScreen(config.Monitor);
         var screenBounds = screen.WorkingArea;
 
-        _logger.LogDebug("Screen bounds: X={X}, Y={Y}, W={W}, H={H}",
-            screenBounds.X, screenBounds.Y, screenBounds.Width, screenBounds.Height);
+        _logger.LogDebug("Physical Screen bounds: X={X}, Y={Y}, W={W}, H={H}, DPI Scale={Scale}",
+            screenBounds.X, screenBounds.Y, screenBounds.Width, screenBounds.Height, dpiScale);
 
-        // Calculate base position from anchor
+        // Convert physical screen bounds to logical pixels for WPF
+        var logicalBounds = new System.Drawing.Rectangle(
+            (int)(screenBounds.X / dpiScale),
+            (int)(screenBounds.Y / dpiScale),
+            (int)(screenBounds.Width / dpiScale),
+            (int)(screenBounds.Height / dpiScale)
+        );
+
+        _logger.LogDebug("Logical Screen bounds: X={X}, Y={Y}, W={W}, H={H}",
+            logicalBounds.X, logicalBounds.Y, logicalBounds.Width, logicalBounds.Height);
+
+        // Calculate base position from anchor using logical bounds
         var (left, top) = CalculateAnchorPosition(
             config.Anchor,
-            screenBounds,
+            logicalBounds,
             windowWidth,
             windowHeight);
 
@@ -53,8 +65,8 @@ public class PositionCalculator
         top += config.OffsetY;
 
         // Ensure window stays on screen
-        left = Math.Max(screenBounds.Left, Math.Min(left, screenBounds.Right - windowWidth));
-        top = Math.Max(screenBounds.Top, Math.Min(top, screenBounds.Bottom - windowHeight));
+        left = Math.Max(logicalBounds.Left, Math.Min(left, logicalBounds.Right - windowWidth));
+        top = Math.Max(logicalBounds.Top, Math.Min(top, logicalBounds.Bottom - windowHeight));
 
         _logger.LogDebug("Calculated position: Left={Left}, Top={Top}", left, top);
         return (left, top);
