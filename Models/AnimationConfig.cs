@@ -11,6 +11,7 @@ public class AnimationConfig
     /// Type of animation
     /// </summary>
     [JsonPropertyName("type")]
+    [JsonConverter(typeof(AnimationTypeConverter))]
     public AnimationType Type { get; init; } = AnimationType.Fade;
 
     /// <summary>
@@ -23,5 +24,6 @@ public class AnimationConfig
     /// Easing function for animation
     /// </summary>
     [JsonPropertyName("easing")]
+    [JsonConverter(typeof(EasingFunctionConverter))]
     public EasingFunction Easing { get; init; } = EasingFunction.EaseOut;
 }

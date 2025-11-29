@@ -20,15 +20,16 @@ public class AnimationService
     /// <summary>
     /// Create show animation for a window
     /// </summary>
-    public void AnimateShow(Window window, AnimationConfig? config)
+    public void AnimateShow(Window window, AnimationConfig? config, double targetOpacity = 1.0)
     {
-        _logger.LogDebug("AnimateShow called: config is {ConfigNull}", config == null ? "NULL" : "NOT NULL");
+        _logger.LogDebug("AnimateShow called: config is {ConfigNull}, TargetOpacity={Opacity}", 
+            config == null ? "NULL" : "NOT NULL", targetOpacity);
         
         // If no animation config provided, just show the window
         if (config == null)
         {
-            _logger.LogDebug("Setting opacity to 1.0 (no animation config)");
-            window.Opacity = 1.0;
+            _logger.LogDebug("Setting opacity to {Opacity} (no animation config)", targetOpacity);
+            window.Opacity = targetOpacity;
             return;
         }
 
@@ -36,8 +37,8 @@ public class AnimationService
         
         if (config.Type == AnimationType.None)
         {
-            _logger.LogDebug("Setting opacity to 1.0 (AnimationType.None)");
-            window.Opacity = 1.0;
+            _logger.LogDebug("Setting opacity to {Opacity} (AnimationType.None)", targetOpacity);
+            window.Opacity = targetOpacity;
             return;
         }
 
@@ -47,29 +48,33 @@ public class AnimationService
         switch (config.Type)
         {
             case AnimationType.Fade:
-                AnimateFade(window, 0, 1, duration, easing);
+                AnimateFade(window, 0, targetOpacity, duration, easing);
                 break;
 
             case AnimationType.SlideUp:
-                AnimateSlide(window, 0, -50, duration, easing);
+                // Start below (positive offset), move up to 0
+                AnimateSlide(window, 0, 50, targetOpacity, duration, easing);
                 break;
 
             case AnimationType.SlideDown:
-                AnimateSlide(window, 0, 50, duration, easing);
+                // Start above (negative offset), move down to 0
+                AnimateSlide(window, 0, -50, targetOpacity, duration, easing);
                 break;
 
             case AnimationType.SlideLeft:
-                AnimateSlide(window, -50, 0, duration, easing);
+                // Start right (positive offset), move left to 0
+                AnimateSlide(window, 50, 0, targetOpacity, duration, easing);
                 break;
 
             case AnimationType.SlideRight:
-                AnimateSlide(window, 50, 0, duration, easing);
+                // Start left (negative offset), move right to 0
+                AnimateSlide(window, -50, 0, targetOpacity, duration, easing);
                 break;
 
             default:
                 // Fallback: just show the window
-                _logger.LogDebug("Setting opacity to 1.0 (default fallback)");
-                window.Opacity = 1.0;
+                _logger.LogDebug("Setting opacity to {Opacity} (default fallback)", targetOpacity);
+                window.Opacity = targetOpacity;
                 break;
         }
 
@@ -128,7 +133,7 @@ public class AnimationService
     /// <summary>
     /// Animate slide (using RenderTransform)
     /// </summary>
-    private void AnimateSlide(Window window, double offsetX, double offsetY, TimeSpan duration, IEasingFunction easing)
+    private void AnimateSlide(Window window, double offsetX, double offsetY, double targetOpacity, TimeSpan duration, IEasingFunction easing)
     {
         // Store original position
         var originalLeft = window.Left;
@@ -150,7 +155,7 @@ public class AnimationService
             EasingFunction = easing
         };
 
-        var fadeAnimation = new DoubleAnimation(0, 1, duration)
+        var fadeAnimation = new DoubleAnimation(0, targetOpacity, duration)
         {
             EasingFunction = easing
         };

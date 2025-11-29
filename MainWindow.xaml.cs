@@ -81,6 +81,20 @@ public partial class MainWindow : Window
         // Update navigation
         UpdateNavigation(command.Navigation, command.Style);
 
+        // Store target opacity
+        double targetOpacity = command.Window?.Opacity ?? 0.98;
+
+        // Prepare for animation: set opacity to 0 if we have an animation
+        // This prevents the window from flashing fully visible before animation starts
+        if (command.Animation?.Type != null && command.Animation.Type != AnimationType.None)
+        {
+            this.Opacity = 0;
+        }
+        else
+        {
+            this.Opacity = targetOpacity;
+        }
+
         // Show window BEFORE measuring
         this.Visibility = Visibility.Visible;
         
@@ -129,7 +143,7 @@ public partial class MainWindow : Window
         this.Topmost = true;
 
         // Animate show (this will set opacity correctly)
-        _animationService.AnimateShow(this, command.Animation);
+        _animationService.AnimateShow(this, command.Animation, targetOpacity);
 
         // Setup timeout
         SetupTimeout(command.TimeoutMs);
