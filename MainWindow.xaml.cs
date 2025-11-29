@@ -1,407 +1,509 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using TooltipApp.Models;
+using TooltipApp.Services;
+using TooltipApp.Core;
 
-namespace TooltipApp
+namespace TooltipApp;
+
+/// <summary>
+/// Main tooltip window
+/// </summary>
+public partial class MainWindow : Window
 {
-    public partial class MainWindow : Window
+    private readonly DispatcherTimer _hideTimer;
+    private readonly ILogger _logger;
+    private readonly PositionCalculator _positionCalculator;
+    private readonly AnimationService _animationService;
+    private readonly ThemeManager _themeManager;
+
+    // Default Colors (fallback if theme not available)
+    private const string DefaultBackground = "#1e1e1e";
+    private const string DefaultBorder = "#333333";
+    private const string DefaultText = "#ffffff";
+    private const string DefaultAccentOptions = "#dbd6b9";
+    private const string DefaultAccentNavigation = "#2d2d2d";
+    private const string DefaultNavigationText = "#888888";
+
+    public MainWindow()
     {
-        private DispatcherTimer _hideTimer;
+        InitializeComponent();
 
-        // Default Colors
-        private const string DefaultBackground = "#1e1e1e";
-        private const string DefaultBorder = "#333333";
-        private const string DefaultText = "#ffffff";
-        private const string DefaultAccentOptions = "#dbd6b9";
-        private const string DefaultAccentNavigation = "#2d2d2d";
-        private const string DefaultNavigationText = "#888888";
+        // Get services from DI container
+        _logger = App.GetService<ILogger>();
+        _positionCalculator = App.GetService<PositionCalculator>();
+        _animationService = App.GetService<AnimationService>();
+        _themeManager = App.GetService<ThemeManager>();
 
-        public MainWindow()
+        _hideTimer = new DispatcherTimer();
+        InitializeWindow();
+    }
+
+    private void InitializeWindow()
+    {
+        this.Visibility = Visibility.Hidden;
+        _hideTimer.Tick += (s, e) => HideTooltip();
+        
+        // Set properties that can only be set once (before window is shown)
+        this.AllowsTransparency = true;
+        this.WindowStyle = WindowStyle.None;
+        this.Background = System.Windows.Media.Brushes.Transparent;
+        this.ResizeMode = ResizeMode.NoResize;
+        this.ShowActivated = false;
+        this.Focusable = false;
+    }
+
+    public void UpdateUI(TooltipCommand command)
+    {
+        if (!command.Show)
         {
-            InitializeComponent();
-            _hideTimer = new DispatcherTimer();
-            InitializeWindow();
+            HideTooltip();
+            return;
         }
 
-        private void InitializeWindow()
+        // Apply window configuration
+        ApplyWindowConfig(command.Window);
+
+        // Apply styles
+        ApplyStyles(command.Style);
+
+        // Update title
+        UpdateTitle(command.Title, command.Style);
+
+        // Update content
+        UpdateContent(command);
+
+        // Update navigation
+        UpdateNavigation(command.Navigation, command.Style);
+
+        // Show window BEFORE measuring
+        this.Visibility = Visibility.Visible;
+        
+        // Force measure and arrange to calculate size
+        this.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        this.Arrange(new Rect(this.DesiredSize));
+        
+        // Now UpdateLayout should work
+        this.UpdateLayout();
+
+        _logger.LogDebug("Before positioning: ActualWidth={Width}, ActualHeight={Height}, DesiredSize={Desired}", 
+            this.ActualWidth, this.ActualHeight, this.DesiredSize);
+
+        // Position window
+        PositionWindow(command.Position);
+
+        // Force window to be topmost
+        // This ensures the window appears on top of other windows
+        this.Topmost = true;
+
+        // Animate show (this will set opacity correctly)
+        _animationService.AnimateShow(this, command.Animation);
+
+        // Setup timeout
+        SetupTimeout(command.TimeoutMs);
+
+        _logger.LogDebug("Window updated: ID={Id}, Title={Title}", command.Id, command.Title);
+    }
+
+    private void ApplyWindowConfig(WindowConfig? config)
+    {
+        config ??= new WindowConfig();
+
+        this.Topmost = config.Topmost;
+
+        // Ensure window handle is created
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+
+        // Apply extended window styles to prevent focus stealing
+        const int GWL_EXSTYLE = -20;
+        const int WS_EX_NOACTIVATE = 0x08000000;
+        const int WS_EX_TRANSPARENT = 0x00000020;
+
+        var extendedStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+
+        // Always add WS_EX_NOACTIVATE to prevent stealing focus
+        extendedStyle |= WS_EX_NOACTIVATE;
+
+        // Add click-through if requested
+        if (config.ClickThrough)
         {
-            this.Visibility = Visibility.Hidden;
-            _hideTimer.Tick += (s, e) => HideTooltip();
+            extendedStyle |= WS_EX_TRANSPARENT;
         }
 
-        public void UpdateUI(TooltipCommand command)
+        SetWindowLong(hwnd, GWL_EXSTYLE, extendedStyle);
+    }
+
+    private void ApplyStyles(StyleConfig? style)
+    {
+        style ??= new StyleConfig();
+
+        MainBorder.Background = BrushFromHex(style.Background, DefaultBackground);
+        MainBorder.BorderBrush = BrushFromHex(style.Border, DefaultBorder);
+        MainBorder.BorderThickness = new Thickness(style.BorderThickness ?? 1);
+        MainBorder.CornerRadius = new CornerRadius(style.CornerRadius ?? 8);
+
+        if (style.Padding != null && style.Padding.Length == 4)
+            MainBorder.Padding = new Thickness(style.Padding[0], style.Padding[1], style.Padding[2], style.Padding[3]);
+        else
+            MainBorder.Padding = new Thickness(16);
+
+        if (style.MaxWidth.HasValue) this.MaxWidth = style.MaxWidth.Value;
+        if (style.MaxHeight.HasValue) this.MaxHeight = style.MaxHeight.Value;
+    }
+
+    private void UpdateTitle(string? title, StyleConfig? style)
+    {
+        style ??= new StyleConfig();
+
+        TitleText.Text = title?.ToUpper() ?? "";
+        TitleText.Visibility = string.IsNullOrEmpty(title) ? Visibility.Collapsed : Visibility.Visible;
+        TitleText.Foreground = BrushFromHex(style.Text, DefaultText);
+        TitleText.FontSize = style.TitleFontSize ?? 14;
+    }
+
+    private void UpdateContent(TooltipCommand command)
+    {
+        // Check if this is lazy_ui mode (legacy support)
+        if (command.TooltipType == "lazy_ui")
         {
-            if (!command.Show)
+            StandardUiContainer.Visibility = Visibility.Collapsed;
+            LazyUiContainer.Visibility = Visibility.Visible;
+            UpdateLazyUi(command);
+            return;
+        }
+
+        // Check if this is text_block mode (legacy support) or Content is a string
+        if (command.TooltipType == "text_block" || (command.Content is string or JsonElement && command.Items == null))
+        {
+            StandardUiContainer.Visibility = Visibility.Visible;
+            LazyUiContainer.Visibility = Visibility.Collapsed;
+            ItemsContainer.Visibility = Visibility.Collapsed;
+            ContentText.Visibility = Visibility.Visible;
+
+            var content = command.Content?.ToString() ?? "";
+            ContentText.Text = content;
+            ContentText.Foreground = BrushFromHex(command.Style?.Text, DefaultText);
+            ContentText.FontSize = command.Style?.ItemFontSize ?? 12;
+
+            if (!string.IsNullOrEmpty(command.Style?.FontFamily))
             {
-                HideTooltip();
-                return;
+                try { ContentText.FontFamily = new System.Windows.Media.FontFamily(command.Style.FontFamily); }
+                catch { }
             }
-
-            // --- 1. Apply Window Styles ---
-            var style = command.Style ?? new TooltipStyle();
-            
-            MainBorder.Background = BrushFromHex(style.Background, DefaultBackground);
-            MainBorder.BorderBrush = BrushFromHex(style.Border, DefaultBorder);
-            MainBorder.BorderThickness = new Thickness(style.BorderThickness ?? 1);
-            MainBorder.CornerRadius = new CornerRadius(style.CornerRadius ?? 8);
-            
-            if (style.Padding != null && style.Padding.Length == 4)
-                MainBorder.Padding = new Thickness(style.Padding[0], style.Padding[1], style.Padding[2], style.Padding[3]);
             else
-                MainBorder.Padding = new Thickness(16);
-
-            if (style.MaxWidth.HasValue) this.MaxWidth = style.MaxWidth.Value;
-            if (style.MaxHeight.HasValue) this.MaxHeight = style.MaxHeight.Value;
-
-            // --- 2. Update Title ---
-            TitleText.Text = command.Title?.ToUpper();
-            TitleText.Visibility = string.IsNullOrEmpty(command.Title) ? Visibility.Collapsed : Visibility.Visible;
-            TitleText.Foreground = BrushFromHex(style.Text, DefaultText);
-            TitleText.FontSize = style.TitleFontSize ?? 14;
-
-            // --- 3. Update Items or Content ---
-            if (command.TooltipType == "lazy_ui")
             {
-                StandardUiContainer.Visibility = Visibility.Collapsed;
-                LazyUiContainer.Visibility = Visibility.Visible;
-                UpdateLazyUi(command);
+                ContentText.FontFamily = new System.Windows.Media.FontFamily("Consolas");
             }
-            else if (command.TooltipType == "text_block")
-            {
-                StandardUiContainer.Visibility = Visibility.Visible;
-                LazyUiContainer.Visibility = Visibility.Collapsed;
-
-                ItemsContainer.Visibility = Visibility.Collapsed;
-                ContentText.Visibility = Visibility.Visible;
-
-                ContentText.Text = command.Content?.ToString() ?? "";
-                ContentText.Foreground = BrushFromHex(style.Text, DefaultText);
-                ContentText.FontSize = style.ItemFontSize ?? 12;
-
-                if (!string.IsNullOrEmpty(style.FontFamily))
-                {
-                    try { ContentText.FontFamily = new FontFamily(style.FontFamily); } catch { }
-                }
-                else
-                {
-                    ContentText.FontFamily = new FontFamily("Consolas");
-                }
-            }
-
-            else
-            {
-                StandardUiContainer.Visibility = Visibility.Visible;
-                LazyUiContainer.Visibility = Visibility.Collapsed;
-
-                ItemsContainer.Visibility = Visibility.Visible;
-                ContentText.Visibility = Visibility.Collapsed;
-
-                ItemsContainer.Children.Clear();
-                if (command.Items != null)
-                {
-                    foreach (var item in command.Items)
-                    {
-                        var panel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 24, 4) };
-                        
-                        var keyBlock = new TextBlock
-                        {
-                            Text = item.Key,
-                            FontWeight = FontWeights.Bold,
-                            FontFamily = new FontFamily("Consolas"),
-                            Width = 25,
-                            Foreground = BrushFromHex(item.Color ?? style.AccentOptions, DefaultAccentOptions),
-                            FontSize = style.ItemFontSize ?? 12
-                        };
-
-                        var descBlock = new TextBlock
-                        {
-                            Text = item.Description,
-                            Foreground = BrushFromHex(style.Text, DefaultText),
-                            FontSize = style.ItemFontSize ?? 12,
-                            Opacity = 0.9
-                        };
-
-                        panel.Children.Add(keyBlock);
-                        panel.Children.Add(descBlock);
-                        ItemsContainer.Children.Add(panel);
-                    }
-                }
-            }
-
-            // --- 4. Update Navigation ---
-            NavContainer.Children.Clear();
-            NavContainer.Visibility = Visibility.Collapsed;
-            if (command.Navigation != null && command.Navigation.Count > 0)
-            {
-                NavContainer.Visibility = Visibility.Visible;
-                foreach (var navItem in command.Navigation)
-                {
-                    var border = new Border
-                    {
-                        Background = BrushFromHex(style.AccentNavigation, DefaultAccentNavigation),
-                        CornerRadius = new CornerRadius(4),
-                        Margin = new Thickness(4, 0, 4, 0),
-                        Padding = new Thickness(6, 2, 6, 2)
-                    };
-
-                    var textBlock = new TextBlock
-                    {
-                        Text = navItem,
-                        Foreground = BrushFromHex(style.NavigationText, DefaultNavigationText),
-                        FontSize = style.NavigationFontSize ?? 11
-                    };
-
-                    border.Child = textBlock;
-                    NavContainer.Children.Add(border);
-                }
-            }
-
-            // --- 5. Show and Position ---
-            this.Visibility = Visibility.Visible;
-            this.Opacity = 0;
-            
-            this.UpdateLayout(); // Force layout to get actual size
-            PositionWindow(command.Position);
-
-            // Animate In
-            var anim = new System.Windows.Media.Animation.DoubleAnimation(0, command.Opacity ?? 1.0, TimeSpan.FromMilliseconds(150));
-            this.BeginAnimation(OpacityProperty, anim);
-
-            // Timeout
-            _hideTimer.Stop();
-            if (command.TimeoutMs > 0)
-            {
-                _hideTimer.Interval = TimeSpan.FromMilliseconds(command.TimeoutMs);
-                _hideTimer.Start();
-            }
+            return;
         }
 
-        private void PositionWindow(TooltipPosition? pos)
+        // Standard items mode
+        StandardUiContainer.Visibility = Visibility.Visible;
+        LazyUiContainer.Visibility = Visibility.Collapsed;
+        ItemsContainer.Visibility = Visibility.Visible;
+        ContentText.Visibility = Visibility.Collapsed;
+
+        UpdateItems(command.Items, command.Layout, command.Style);
+    }
+
+    private void UpdateItems(List<TooltipItem>? items, LayoutConfig? layout, StyleConfig? style)
+    {
+        ItemsContainer.Children.Clear();
+
+        if (items == null || items.Count == 0)
+            return;
+
+        layout ??= new LayoutConfig();
+        style ??= new StyleConfig();
+
+        // For grid layout, use WrapPanel or UniformGrid
+        if (layout.Mode == LayoutMode.Grid && layout.Columns > 1)
         {
-            double screenW = SystemParameters.PrimaryScreenWidth;
-            double screenH = SystemParameters.PrimaryScreenHeight;
-            double windowW = this.ActualWidth;
-            double windowH = this.ActualHeight;
-
-            double left = (screenW - windowW) / 2;
-            double top = screenH - windowH - 100;
-
-            string anchor = pos?.Anchor?.ToLower() ?? "bottom_center";
-            
-            // Base Position
-            switch (anchor)
+            var grid = new UniformGrid
             {
-                case "top_left":
-                    left = 20;
-                    top = 20;
-                    break;
-                case "top_center":
-                    left = (screenW - windowW) / 2;
-                    top = 20;
-                    break;
-                case "top_right":
-                    left = screenW - windowW - 20;
-                    top = 20;
-                    break;
-                case "center_left":
-                    left = 20;
-                    top = (screenH - windowH) / 2;
-                    break;
-                case "center":
-                    left = (screenW - windowW) / 2;
-                    top = (screenH - windowH) / 2;
-                    break;
-                case "center_right":
-                    left = screenW - windowW - 20;
-                    top = (screenH - windowH) / 2;
-                    break;
-                case "bottom_left":
-                    left = 20;
-                    top = screenH - windowH - 50;
-                    break;
-                case "bottom_right":
-                    left = screenW - windowW - 20;
-                    top = screenH - windowH - 50;
-                    break;
-                case "manual":
-                    left = pos?.X ?? left;
-                    top = pos?.Y ?? top;
-                    break;
-                case "bottom_center":
-                default:
-                    left = (screenW - windowW) / 2;
-                    top = screenH - windowH - 50;
-                    break;
-            }
-
-            // Apply Offsets
-            if (pos != null)
-            {
-                left += pos.OffsetX ?? 0;
-                top += pos.OffsetY ?? 0;
-            }
-
-            this.Left = left;
-            this.Top = top;
-        }
-
-        private void HideTooltip()
-        {
-            var anim = new System.Windows.Media.Animation.DoubleAnimation(this.Opacity, 0, TimeSpan.FromMilliseconds(100));
-            anim.Completed += (s, e) => this.Visibility = Visibility.Hidden;
-            this.BeginAnimation(OpacityProperty, anim);
-            _hideTimer.Stop();
-        }
-
-        private void UpdateLazyUi(TooltipCommand command)
-        {
-            LazyUiContent? content = null;
-
-            try
-            {
-                if (command.Content is JsonElement element)
-                {
-                    content = JsonSerializer.Deserialize<LazyUiContent>(element.GetRawText());
-                }
-                else if (command.Content is string jsonString)
-                {
-                    content = JsonSerializer.Deserialize<LazyUiContent>(jsonString);
-                }
-            }
-            catch { }
-
-            if (content == null) return;
-
-            // Apply Settings (Density, Font Size)
-            ApplyLazySettings(content.Settings);
-
-            // Apply Theme (Colors)
-            var themeColors = ApplyLazyTheme(content.Theme);
-
-            // Header
-            LazyTitle.Text = content.Title;
-            LazyStatsText.Text = $"Loaded: {content.Stats.Loaded}/{content.Stats.Total} ({content.Stats.Time})";
-            
-            // Status Badge
-            LazyStatusText.Text = content.Status.ToUpper();
-            LazyStatusBadge.Background = GetColorFromTheme(themeColors, content.Status, "#565f89");
-
-            // Sections
-            foreach (var section in content.Sections)
-            {
-                foreach (var item in section.Items)
-                {
-                    item.StatusColor = GetColorFromTheme(themeColors, item.Status, "#565f89");
-                }
-            }
-            LazySectionsList.ItemsSource = content.Sections;
-
-            // Logs
-            foreach (var log in content.Logs)
-            {
-                log.LevelColor = GetColorFromTheme(themeColors, log.Level, "#ffffff");
-            }
-            LazyLogsList.ItemsSource = content.Logs;
-
-            // Actions
-            LazyActionsList.ItemsSource = content.Actions;
-        }
-
-        private void ApplyLazySettings(LazySettings settings)
-        {
-            // Density
-            double sectionBottomMargin = 16;
-            double itemMargin = 2;
-            double logMargin = 2;
-
-            switch (settings.Density.ToLower())
-            {
-                case "compact":
-                    sectionBottomMargin = 8;
-                    itemMargin = 0;
-                    logMargin = 0;
-                    break;
-                case "relaxed":
-                    sectionBottomMargin = 24;
-                    itemMargin = 6;
-                    logMargin = 4;
-                    break;
-                case "normal":
-                default:
-                    break;
-            }
-
-            this.Resources["SectionMargin"] = new Thickness(0, 0, 0, sectionBottomMargin);
-            this.Resources["ItemMargin"] = new Thickness(0, itemMargin, 0, itemMargin);
-            this.Resources["LogMargin"] = new Thickness(0, logMargin, 0, logMargin);
-
-            // Font Size
-            this.Resources["ItemFontSize"] = settings.FontSize;
-            this.Resources["LogFontSize"] = Math.Max(10, settings.FontSize - 1);
-        }
-
-        private Dictionary<string, Brush> ApplyLazyTheme(Dictionary<string, string> theme)
-        {
-            var colors = new Dictionary<string, Brush>();
-            
-            // Default mappings
-            var defaults = new Dictionary<string, string>
-            {
-                { "clean", "#9ece6a" },
-                { "loaded", "#9ece6a" },
-                { "success", "#9ece6a" },
-                { "working", "#e0af68" },
-                { "pending", "#e0af68" },
-                { "warning", "#e0af68" },
-                { "error", "#f7768e" },
-                { "disabled", "#565f89" },
-                { "info", "#7aa2f7" }
+                Columns = layout.Columns
             };
 
-            // Merge defaults with user theme
-            foreach (var kvp in defaults)
+            foreach (var item in items)
             {
-                colors[kvp.Key] = BrushFromHex(theme.ContainsKey(kvp.Key) ? theme[kvp.Key] : kvp.Value, kvp.Value);
+                var panel = CreateItemPanel(item, style);
+                grid.Children.Add(panel);
             }
 
-            // Add any extra user keys
-            foreach (var kvp in theme)
-            {
-                if (!colors.ContainsKey(kvp.Key))
-                {
-                    colors[kvp.Key] = BrushFromHex(kvp.Value, "#ffffff");
-                }
-            }
-
-            return colors;
+            ItemsContainer.Children.Add(grid);
         }
-
-        private Brush GetColorFromTheme(Dictionary<string, Brush> themeColors, string key, string fallbackHex)
+        else
         {
-            if (string.IsNullOrEmpty(key)) return BrushFromHex(fallbackHex, fallbackHex);
-            
-            var lowerKey = key.ToLower();
-            if (themeColors.TryGetValue(lowerKey, out var brush))
+            // List layout
+            foreach (var item in items)
             {
-                return brush;
-            }
-            return BrushFromHex(fallbackHex, fallbackHex);
-        }
-
-        private Brush BrushFromHex(string? hex, string fallback)
-        {
-            try
-            {
-                var colorCode = string.IsNullOrWhiteSpace(hex) ? fallback : hex;
-                return (Brush)new BrushConverter().ConvertFromString(colorCode)!;
-            }
-            catch
-            {
-                return (Brush)new BrushConverter().ConvertFromString(fallback)!;
+                var panel = CreateItemPanel(item, style);
+                ItemsContainer.Children.Add(panel);
             }
         }
     }
+
+    private StackPanel CreateItemPanel(TooltipItem item, StyleConfig style)
+    {
+        var panel = new StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            Margin = new Thickness(0, 4, 24, 4)
+        };
+
+        var keyBlock = new TextBlock
+        {
+            Text = item.Key,
+            FontWeight = FontWeights.Bold,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            Width = 25,
+            Foreground = BrushFromHex(item.Color ?? style.AccentOptions, DefaultAccentOptions),
+            FontSize = style.ItemFontSize ?? 12
+        };
+
+        var descBlock = new TextBlock
+        {
+            Text = item.Description,
+            Foreground = BrushFromHex(style.Text, DefaultText),
+            FontSize = style.ItemFontSize ?? 12,
+            Opacity = 0.9
+        };
+
+        panel.Children.Add(keyBlock);
+        panel.Children.Add(descBlock);
+
+        return panel;
+    }
+
+    private void UpdateNavigation(List<string>? navigation, StyleConfig? style)
+    {
+        style ??= new StyleConfig();
+
+        NavContainer.Children.Clear();
+        NavContainer.Visibility = Visibility.Collapsed;
+
+        if (navigation == null || navigation.Count == 0)
+            return;
+
+        NavContainer.Visibility = Visibility.Visible;
+
+        foreach (var navItem in navigation)
+        {
+            var border = new Border
+            {
+                Background = BrushFromHex(style.AccentNavigation, DefaultAccentNavigation),
+                CornerRadius = new CornerRadius(4),
+                Margin = new Thickness(4, 0, 4, 0),
+                Padding = new Thickness(6, 2, 6, 2)
+            };
+
+            var textBlock = new TextBlock
+            {
+                Text = navItem,
+                Foreground = BrushFromHex(style.NavigationText, DefaultNavigationText),
+                FontSize = style.NavigationFontSize ?? 11
+            };
+
+            border.Child = textBlock;
+            NavContainer.Children.Add(border);
+        }
+    }
+
+    private void PositionWindow(PositionConfig? config)
+    {
+        var (left, top) = _positionCalculator.CalculatePosition(
+            config,
+            this.ActualWidth,
+            this.ActualHeight);
+
+        this.Left = left;
+        this.Top = top;
+    }
+
+    // Lazy UI support (existing code preserved for backward compatibility)
+    private void UpdateLazyUi(TooltipCommand command)
+    {
+        LazyUiContent? content = null;
+
+        try
+        {
+            if (command.Content is JsonElement element)
+            {
+                content = JsonSerializer.Deserialize<LazyUiContent>(element.GetRawText());
+            }
+            else if (command.Content is string jsonString)
+            {
+                content = JsonSerializer.Deserialize<LazyUiContent>(jsonString);
+            }
+        }
+        catch { }
+
+        if (content == null) return;
+
+        // Apply Settings (Density, Font Size)
+        ApplyLazySettings(content.Settings);
+
+        // Header
+        LazyTitle.Text = content.Title;
+        LazyStatsText.Text = content.Stats?.ToString() ?? "";
+        LazyStatusText.Text = content.Status.ToUpper();
+
+        // Apply Theme
+        var themeColors = ApplyLazyTheme(content.Theme);
+        LazyStatusBadge.Background = GetColorFromTheme(themeColors, content.Status, "#9ece6a");
+
+        // Sections
+        foreach (var section in content.Sections)
+        {
+            foreach (var item in section.Items)
+            {
+                item.StatusColor = GetColorFromTheme(themeColors, item.Status, "#565f89");
+            }
+        }
+        LazySectionsList.ItemsSource = content.Sections;
+
+        // Logs
+        foreach (var log in content.Logs)
+        {
+            log.LevelColor = GetColorFromTheme(themeColors, log.Level, "#ffffff");
+        }
+        LazyLogsList.ItemsSource = content.Logs;
+
+        // Actions
+        LazyActionsList.ItemsSource = content.Actions;
+    }
+
+    private Dictionary<string, System.Windows.Media.Brush> ApplyLazyTheme(Dictionary<string, string> theme)
+    {
+        var colors = new Dictionary<string, System.Windows.Media.Brush>();
+
+        // Default mappings
+        var defaults = new Dictionary<string, string>
+        {
+            { "clean", "#9ece6a" },
+            { "loaded", "#9ece6a" },
+            { "success", "#9ece6a" },
+            { "working", "#e0af68" },
+            { "pending", "#e0af68" },
+            { "warning", "#e0af68" },
+            { "error", "#f7768e" },
+            { "disabled", "#565f89" },
+            { "info", "#7aa2f7" }
+        };
+
+        // Merge defaults with user theme
+        foreach (var kvp in defaults)
+        {
+            colors[kvp.Key] = BrushFromHex(theme.ContainsKey(kvp.Key) ? theme[kvp.Key] : kvp.Value, kvp.Value);
+        }
+
+        // Add any extra user keys
+        foreach (var kvp in theme)
+        {
+            if (!colors.ContainsKey(kvp.Key))
+            {
+                colors[kvp.Key] = BrushFromHex(kvp.Value, "#ffffff");
+            }
+        }
+
+        return colors;
+    }
+
+    private void ApplyLazySettings(LazySettings settings)
+    {
+        // Density
+        double sectionBottomMargin = 16;
+        double itemMargin = 2;
+        double logMargin = 2;
+
+        switch (settings.Density.ToLower())
+        {
+            case "compact":
+                sectionBottomMargin = 8;
+                itemMargin = 0;
+                logMargin = 0;
+                break;
+            case "relaxed":
+                sectionBottomMargin = 24;
+                itemMargin = 6;
+                logMargin = 4;
+                break;
+            case "normal":
+            default:
+                break;
+        }
+
+        this.Resources["SectionMargin"] = new Thickness(0, 0, 0, sectionBottomMargin);
+        this.Resources["ItemMargin"] = new Thickness(0, itemMargin, 0, itemMargin);
+        this.Resources["LogMargin"] = new Thickness(0, logMargin, 0, logMargin);
+
+        // Font Size
+        this.Resources["ItemFontSize"] = settings.FontSize;
+        this.Resources["LogFontSize"] = Math.Max(10, settings.FontSize - 1);
+    }
+
+    private System.Windows.Media.Brush GetColorFromTheme(Dictionary<string, System.Windows.Media.Brush> themeColors, string key, string fallbackHex)
+    {
+        if (string.IsNullOrEmpty(key)) return BrushFromHex(fallbackHex, fallbackHex);
+
+        var lowerKey = key.ToLower();
+        if (themeColors.TryGetValue(lowerKey, out var brush))
+        {
+            return brush;
+        }
+        return BrushFromHex(fallbackHex, fallbackHex);
+    }
+
+    private System.Windows.Media.Brush BrushFromHex(string? hex, string fallback)
+    {
+        try
+        {
+            var colorCode = string.IsNullOrWhiteSpace(hex) ? fallback : hex;
+            return (System.Windows.Media.Brush)new BrushConverter().ConvertFromString(colorCode)!;
+        }
+        catch
+        {
+            return (System.Windows.Media.Brush)new BrushConverter().ConvertFromString(fallback)!;
+        }
+    }
+
+    private void HideTooltip()
+    {
+        _hideTimer.Stop();
+        
+        // Immediately hide the window without animation
+        // This ensures the window is always hidden even if animations fail
+        this.Visibility = Visibility.Hidden;
+        this.Opacity = 0;
+        
+        _logger.LogDebug("Window hidden");
+    }
+
+    public new void Hide()
+    {
+        HideTooltip();
+    }
+
+    private void SetupTimeout(int timeoutMs)
+    {
+        _hideTimer.Stop();
+
+        if (timeoutMs > 0)
+        {
+            _hideTimer.Interval = TimeSpan.FromMilliseconds(timeoutMs);
+            _hideTimer.Start();
+        }
+    }
+
+    // P/Invoke for window styles
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 }

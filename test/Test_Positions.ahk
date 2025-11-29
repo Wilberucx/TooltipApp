@@ -5,13 +5,13 @@
 #Requires AutoHotkey v2.0
 
 ; Ruta al ejecutable de TooltipApp
-; TooltipAppPath := A_ScriptDir . "\..\bin\Debug\net9.0-windows\TooltipApp.exe"
-;
-; ; Iniciar TooltipApp si no está corriendo
-; if !ProcessExist("TooltipApp.exe") {
-;     Run TooltipAppPath
-;     Sleep 1000
-; }
+TooltipAppPath := A_ScriptDir . "\..\bin\Debug\net9.0-windows\TooltipApp.exe"
+
+; Iniciar TooltipApp si no está corriendo
+if !ProcessExist("TooltipApp.exe") {
+    Run TooltipAppPath
+    Sleep 1000
+}
 
 ; ================================================================
 ; Test 1.1: Ventana cuadrada en el centro

@@ -227,7 +227,7 @@ public class PositionConfig
     /// Anchor position on screen
     /// </summary>
     [JsonPropertyName("anchor")]
-    [JsonConverter(typeof(JsonStringEnumConverter))]
+    [JsonConverter(typeof(AnchorConverter))]
     public Anchor Anchor { get; init; } = Anchor.BottomRight;
 
     /// <summary>
