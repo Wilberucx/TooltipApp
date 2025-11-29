@@ -1,117 +1,76 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.IO.Pipes;
-using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows;
-using TooltipApp.Models;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using TooltipApp.Core;
+using TooltipApp.Services;
 
-namespace TooltipApp
+namespace TooltipApp;
+
+/// <summary>
+/// Application entry point with dependency injection
+/// </summary>
+public partial class App : System.Windows.Application
 {
-    public partial class App : Application
+    private IServiceProvider? _services;
+    private PipeServer? _pipeServer;
+
+    protected override void OnStartup(StartupEventArgs e)
     {
-        private const string PipeName = "TooltipPipe";
-        private CancellationTokenSource _cancellationTokenSource = new();
-        private Dictionary<string, MainWindow> _windows = new();
+        base.OnStartup(e);
 
-        protected override void OnStartup(StartupEventArgs e)
-        {
-            base.OnStartup(e);
-            StartPipeServer();
-        }
+        // Configure services
+        ConfigureServices();
 
-        private async void StartPipeServer()
-        {
-            while (!_cancellationTokenSource.Token.IsCancellationRequested)
-            {
-                try
-                {
-                    using var server = new NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-                    await server.WaitForConnectionAsync(_cancellationTokenSource.Token);
+        // Start pipe server
+        _pipeServer = _services!.GetRequiredService<PipeServer>();
+        _pipeServer.Start();
 
-                    using var reader = new StreamReader(server);
-                    var json = await reader.ReadToEndAsync();
+        var logger = _services.GetRequiredService<ILogger>();
+        logger.LogInformation("TooltipApp started");
+    }
 
-                    if (!string.IsNullOrWhiteSpace(json))
-                    {
-                        try 
-                        {
-                            File.AppendAllText("debug.log", $"[{DateTime.Now}] Received: {json}\n");
-                        }
-                        catch { /* Ignore logging errors */ }
-                        
-                        ProcessCommand(json);
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    try
-                    {
-                        File.AppendAllText("debug.log", $"[{DateTime.Now}] Pipe Error: {ex}\n");
-                    }
-                    catch { }
-                    
-                    System.Diagnostics.Debug.WriteLine($"Pipe error: {ex.Message}");
-                    await Task.Delay(100); // Prevent tight loop on error
-                }
-            }
-        }
+    protected override void OnExit(ExitEventArgs e)
+    {
+        // Cleanup
+        _pipeServer?.Stop();
 
-        private void ProcessCommand(string json)
-        {
-            try
-            {
-                var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-                var command = JsonSerializer.Deserialize<TooltipCommand>(json, options);
+        var windowManager = _services?.GetService<WindowManager>();
+        windowManager?.CloseAll();
 
-                if (command != null)
-                {
-                    Dispatcher.Invoke(() => DispatchToWindow(command));
-                }
-            }
-            catch (Exception ex)
-            {
-                try
-                {
-                    File.AppendAllText("debug.log", $"[{DateTime.Now}] JSON Error: {ex}\n");
-                }
-                catch { }
-                System.Diagnostics.Debug.WriteLine($"JSON error: {ex.Message}");
-            }
-        }
+        var logger = _services?.GetService<ILogger>();
+        logger?.LogInformation("TooltipApp exiting");
 
-        private void DispatchToWindow(TooltipCommand command)
-        {
-            string id = string.IsNullOrEmpty(command.Id) ? "main" : command.Id.ToLower();
-            
-            try
-            {
-                File.AppendAllText("debug.log", $"[{DateTime.Now}] Dispatching to ID: {id}, Show: {command.Show}\n");
-            }
-            catch { }
+        base.OnExit(e);
+    }
 
-            if (!_windows.ContainsKey(id))
-            {
-                // Create new window if it doesn't exist
-                var newWindow = new MainWindow();
-                newWindow.Closed += (s, e) => _windows.Remove(id);
-                _windows[id] = newWindow;
-            }
+    private void ConfigureServices()
+    {
+        var services = new ServiceCollection();
 
-            var window = _windows[id];
-            window.UpdateUI(command);
-        }
+        // Logging - use absolute path in executable directory
+        var exeDir = AppDomain.CurrentDomain.BaseDirectory;
+        var logPath = System.IO.Path.Combine(exeDir, "debug.log");
+        services.AddSingleton<ILogger>(new FileLogger(logPath, LogLevel.Debug));
 
-        protected override void OnExit(ExitEventArgs e)
-        {
-            _cancellationTokenSource.Cancel();
-            base.OnExit(e);
-        }
+        // Core services
+        services.AddSingleton<WindowManager>();
+        services.AddSingleton<ThemeManager>();
+        services.AddSingleton<CommandProcessor>();
+        services.AddSingleton<PipeServer>();
+
+        // Services
+        services.AddSingleton<PositionCalculator>();
+        services.AddSingleton<AnimationService>();
+
+        _services = services.BuildServiceProvider();
+    }
+
+    /// <summary>
+    /// Get service from DI container (for MainWindow)
+    /// </summary>
+    public static T GetService<T>() where T : class
+    {
+        var app = (App)Current;
+        return app._services!.GetRequiredService<T>();
     }
 }
