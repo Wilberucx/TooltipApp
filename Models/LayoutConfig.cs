@@ -11,6 +11,7 @@ public class LayoutConfig
     /// Layout mode: Grid or List
     /// </summary>
     [JsonPropertyName("mode")]
+    [JsonConverter(typeof(LayoutModeConverter))]
     public LayoutMode Mode { get; init; } = LayoutMode.List;
 
     /// <summary>
