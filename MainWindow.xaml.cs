@@ -205,6 +205,13 @@ public partial class MainWindow : Window
         TitleText.Visibility = string.IsNullOrEmpty(title) ? Visibility.Collapsed : Visibility.Visible;
         TitleText.Foreground = BrushFromHex(style.Text, DefaultText);
         TitleText.FontSize = style.TitleFontSize ?? 14;
+
+        // Apply font family if provided
+        if (!string.IsNullOrEmpty(style.FontFamily))
+        {
+            try { TitleText.FontFamily = new System.Windows.Media.FontFamily(style.FontFamily); }
+            catch { /* Fallback to default */ }
+        }
     }
 
     private void UpdateContent(TooltipCommand command)
@@ -297,11 +304,16 @@ public partial class MainWindow : Window
             Margin = new Thickness(0, 4, 24, 4)
         };
 
+        // Use style.FontFamily if provided, otherwise fallback to Segoe UI
+        var fontFamily = !string.IsNullOrEmpty(style.FontFamily)
+            ? new System.Windows.Media.FontFamily(style.FontFamily)
+            : new System.Windows.Media.FontFamily("Segoe UI");
+
         var keyBlock = new TextBlock
         {
             Text = item.Key,
             FontWeight = FontWeights.Bold,
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontFamily = fontFamily,
             Width = 25,
             Foreground = BrushFromHex(item.Color ?? style.AccentOptions, DefaultAccentOptions),
             FontSize = style.ItemFontSize ?? 12
@@ -310,6 +322,7 @@ public partial class MainWindow : Window
         var descBlock = new TextBlock
         {
             Text = item.Description,
+            FontFamily = fontFamily,
             Foreground = BrushFromHex(style.Text, DefaultText),
             FontSize = style.ItemFontSize ?? 12,
             Opacity = 0.9
